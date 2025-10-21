@@ -1,6 +1,5 @@
 import { createInterface } from 'readline';
 import { URL } from 'url';
-import request from 'request';
 
 const readline = createInterface({
     input: process.stdin,
@@ -12,10 +11,12 @@ const TFL_BASE_URL = 'https://api.tfl.gov.uk';
 
 export default class ConsoleRunner {
 
-    promptForPostcode(callback) {
-        readline.question('\nEnter your postcode: ', function(postcode) {
-            readline.close();
-            callback(postcode);
+    async promptForPostcode() {
+        return new Promise(resolve => {
+            readline.question('\nEnter your postcode: ', postcode => {
+                readline.close();
+                resolve(postcode.trim());
+            });
         });
     }
 
@@ -31,57 +32,54 @@ export default class ConsoleRunner {
         return requestUrl.href;
     }
 
-    makeGetRequest(baseUrl, endpoint, parameters, callback) {
+    async makeGetRequest(baseUrl, endpoint, parameters) {
         const url = this.buildUrl(baseUrl, endpoint, parameters);
-
-        request.get(url, (err, response, body) => {
-            if (err) {
-                console.log(err);
-            } else if (response.statusCode !== 200) {
-                console.log(response.statusCode);
-            } else {
-                callback(body);
-            }
-        });
+        const response = await fetch(url);
+        if (!response.ok) {
+            throw new Error(`HTTP error ${response.status}`);
+        }
+        return response.json();
     }
 
-    getLocationForPostCode(postcode, callback) {
-        this.makeGetRequest(POSTCODES_BASE_URL, `postcodes/${postcode}`, [], function(responseBody) {
-            const jsonBody = JSON.parse(responseBody);
-            callback({ latitude: jsonBody.result.latitude, longitude: jsonBody.result.longitude });
-        });
+    async getLocationForPostCode(postcode) {
+        const jsonBody = await this.makeGetRequest(POSTCODES_BASE_URL, `postcodes/${postcode}`, []);
+        return {
+            latitude: jsonBody.result.latitude,
+            longitude: jsonBody.result.longitude
+        };
     }
 
-    getNearestStopPoints(latitude, longitude, count, callback) {
-        this.makeGetRequest(
+    async getNearestStopPoints(latitude, longitude, count) {
+        const response = await this.makeGetRequest(
             TFL_BASE_URL,
-            `StopPoint`, 
+            `StopPoint`,
             [
-                {name: 'stopTypes', value: 'NaptanPublicBusCoachTram'},
-                {name: 'lat', value: latitude},
-                {name: 'lon', value: longitude},
-                {name: 'radius', value: 1000},
-                {name: 'app_id', value: '' /* Enter your app id here */},
-                {name: 'app_key', value: '' /* Enter your app key here */}
-            ],
-            function(responseBody) {
-                const stopPoints = JSON.parse(responseBody).stopPoints.map(function(entity) { 
-                    return { naptanId: entity.naptanId, commonName: entity.commonName };
-                }).slice(0, count);
-                callback(stopPoints);
-            }
+                { name: 'stopTypes', value: 'NaptanPublicBusCoachTram' },
+                { name: 'lat', value: latitude },
+                { name: 'lon', value: longitude },
+                { name: 'radius', value: 1000 },
+                { name: 'app_id', value: '7a63fce2bab741a9b796d588171f7999' },
+                { name: 'app_key', value: 'd7437226621b45edb2407d881736c868' }
+            ]
         );
+
+        return response.stopPoints
+            .map(sp => ({
+                naptanId: sp.naptanId,
+                commonName: sp.commonName
+            }))
+            .slice(0, count);
     }
 
-    run() {
-        const that = this;
-        that.promptForPostcode(function(postcode) {
+    async run() {
+        try {
+            let postcode = await this.promptForPostcode();
             postcode = postcode.replace(/\s/g, '');
-            that.getLocationForPostCode(postcode, function(location) {
-                that.getNearestStopPoints(location.latitude, location.longitude, 5, function(stopPoints) {
-                    that.displayStopPoints(stopPoints);
-                });
-            });
-        });
+            const location = await this.getLocationForPostCode(postcode);
+            const stopPoints = await this.getNearestStopPoints(location.latitude, location.longitude, 5);
+            this.displayStopPoints(stopPoints);
+        } catch (err) {
+            console.error('❌ Error:', err.message);
+        }
     }
 }
